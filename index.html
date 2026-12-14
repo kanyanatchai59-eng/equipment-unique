@@ -332,6 +332,10 @@ body.wide .nav{display:none}
 /* act-as strip */
 .strip{position:sticky;top:0;z-index:30;background:var(--red);color:#fff;padding:10px 16px;display:flex;align-items:center;gap:12px;animation:stripIn .5s var(--sp) both}
 .strip .grow b{display:block;font-size:14px}.strip .grow span{font-size:12px;opacity:.85}
+.mstrip{background:var(--ambbg);color:var(--amb);padding:10px 16px;display:flex;align-items:center;gap:12px}
+.mstrip .grow b{display:block;font-size:14px}.mstrip .grow span{font-size:12px;opacity:.9}
+.mstrip button{border:0;background:var(--card);color:var(--ink);border-radius:12px;min-height:36px;padding:0 12px;font-weight:600;font-size:13px;cursor:pointer;white-space:nowrap}
+@media (min-width:900px){.mstrip{padding:12px 48px}}
 .strip button{border:0;background:var(--card);color:var(--ink);border-radius:12px;min-height:36px;padding:0 12px;font-weight:600;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap}
 body.acting .hdr{top:58px}
 @media (min-width:900px){.strip{padding:12px 48px}}
@@ -669,6 +673,7 @@ async function api(action, payload = {}, opts = {}) {
   const err = new Error(res.error || 'Error'); err.code = res.code;
   if (res.code === 'AUTH_EXPIRED') { relogin(); throw err; }
   if (S.asUser && (res.code === 'AS_INACTIVE' || res.code === 'AS_NOT_FOUND')) { toast(errText(err), true); stopActAs(); throw err; }
+  if (res.code === 'MAINTENANCE') { showMaint(res.error); throw err; }
   if (res.code === 'NOT_ACTIVE') { S.me = null; boot(); throw err; }
   if (!opts.quiet && res.code !== 'UNAVAILABLE') toast(errText(err), true);
   throw err;
@@ -680,7 +685,8 @@ const ERR_EN = {
   'ใบเบิกนี้คืนครบแล้ว': 'This ticket is already fully returned', 'ยังไม่ได้เลือกอุปกรณ์': 'No equipment selected',
   'ยังไม่ได้เลือกอุปกรณ์ที่จะคืน': 'No equipment selected to return', 'วันเวลาคืนต้องไม่อยู่ในอดีต': 'The return time cannot be in the past',
   'กำหนดคืนต้องไม่เกิน 60 วัน': 'The return date must be within 60 days', 'ไฟล์รูปไม่ถูกต้อง': 'That photo file cannot be used',
-  'ไม่มีสิทธิ์ดูรูปนี้': 'You cannot open this photo'
+  'ไม่มีสิทธิ์ดูรูปนี้': 'You cannot open this photo',
+  'ระบบปิดปรับปรุงชั่วคราว กรุณาลองใหม่ภายหลัง': 'The system is closed for maintenance. Please try again later.'
 };
 function errText(e) {
   const m = String(e && e.message || '');
@@ -712,7 +718,7 @@ async function boot() {
   const q = new URLSearchParams(location.search);
   S.params = { v: q.get('v') || '', c: q.get('c') || '', t: q.get('t') || '' };
   try { S.me = await api('me', {}, { quiet: true }); try { sessionStorage.removeItem('eq_relogin'); } catch (x) {} } catch (e) {
-    if (e.code === 'AUTH_EXPIRED') return;
+    if (e.code === 'AUTH_EXPIRED' || e.code === 'MAINTENANCE') return;
     setTop('EQUIPMENT Unique');
     app.innerHTML = `<div class="card"><h2>${tr('เปิดระบบไม่สำเร็จ', 'Could not open')}</h2><p class="hint">${esc(errText(e))}</p><button class="btn" onclick="location.reload()">${tr('ลองใหม่', 'Try again')}</button></div>`; return;
   }
@@ -764,6 +770,7 @@ function render() {
   const r = f(S.cur && S.cur.arg);
   if (!S.barTouched) bar('');
   applyNav();
+  paintMaint();
   return r;
 }
 
@@ -929,6 +936,44 @@ VIEWS.register = (st) => {
     try { S.me = await api('requestReview', v); go('pending', null, true); } catch (err) { b.disabled = false; }
   };
 };
+/* ---------- closed for maintenance ---------- */
+/* everyone but an ADMIN gets MAINTENANCE from the API: show the closed page and drop the session's screens */
+function showMaint(msg) {
+  S.maintMsg = msg || '';
+  S.me = null; S.realMe = null; S.asUser = null; S.stack = [];
+  S.cur = { view: 'maint' }; S.anim = true; render();
+}
+VIEWS.maint = () => {
+  setTop('', false);
+  const m = S.maintMsg || '';
+  app.innerHTML = `<div class="hero"><div class="hico amb pop">${ic('wrench')}</div><h2>${tr('ปิดปรับปรุงชั่วคราว', 'Closed for maintenance')}</h2><p>${esc(errText({ message: m || 'ระบบปิดปรับปรุงชั่วคราว กรุณาลองใหม่ภายหลัง' }))}</p></div>
+  <div class="card">${alertBox('info', tr('ระหว่างนี้ทำรายการเบิก–คืนในแอปไม่ได้ และระบบหยุดส่ง LINE เตือนคืนไว้ก่อน หากเร่งด่วนติดต่อผู้ดูแลระบบ', 'Borrowing and returns are paused in the app, and LINE return reminders are on hold. For anything urgent, contact the admin.'))}</div>`;
+  bar(`<button class="btn sec" onclick="location.reload()">${tr('ลองใหม่', 'Try again')}</button>`);
+};
+/* admins still get in while it is closed: an amber bar on every screen says so, with a button to reopen */
+function paintMaint() {
+  const me = S.realMe || S.me, mt = me && me.maintenance;
+  let s = $('#maintStrip');
+  if (!mt || !mt.on || (S.cur && S.cur.view === 'maint')) { if (s) s.remove(); return; }
+  if (!s) { s = document.createElement('div'); s.id = 'maintStrip'; s.className = 'mstrip'; document.body.prepend(s); }
+  s.innerHTML = `${ic('wrench')}<div class="grow"><b>${tr('ระบบปิดปรับปรุงอยู่', 'Closed for maintenance')}</b><span>${tr('ผู้ใช้อื่นเห็นหน้าปิดปรับปรุง มีแค่ผู้ดูแลระบบที่เข้าได้', 'Everyone else sees the closed page; only admins can get in')}${mt.note ? ' · ' + esc(mt.note) : ''}</span></div>${isAdmin() || (S.realMe && S.realMe.user && S.realMe.user.role === 'ADMIN') ? `<button id="maintOpen">${tr('เปิดระบบ', 'Reopen')}</button>` : ''}`;
+  const b = $('#maintOpen'); if (b) b.onclick = () => setMaint(false, mt.msg || '');
+}
+async function setMaint(on, msg) {
+  const ask = on
+    ? tr('ปิดระบบพักปรับปรุงตอนนี้? ผู้ใช้ทุกคนยกเว้นผู้ดูแลระบบจะเข้าแอปไม่ได้ และระบบหยุดส่ง LINE เตือนคืนจนกว่าจะเปิดอีกครั้ง', 'Close the system for maintenance now? Everyone except admins will be locked out and LINE return reminders stop until you reopen it.')
+    : tr('เปิดระบบให้ทุกคนใช้งานตามปกติ?', 'Reopen the system for everyone?');
+  if (!confirm(ask)) return;
+  try {
+    const mt = await api('maintenance', { on, msg });
+    const me = S.realMe || S.me;
+    if (me) { if (mt.on) me.maintenance = mt; else delete me.maintenance; }
+    if (S.usersData && S.usersData.settings) { S.usersData.settings.MAINTENANCE = mt.on ? 'TRUE' : 'FALSE'; S.usersData.settings.MAINTENANCE_MSG = mt.msg; }
+    toast(mt.on ? tr('ปิดระบบแล้ว ผู้ใช้อื่นจะเห็นหน้าปิดปรับปรุง', 'Closed. Everyone else now sees the maintenance page') : tr('เปิดระบบแล้ว', 'The system is open again'));
+    render();
+  } catch (x) {}
+}
+
 VIEWS.pending = () => {
   setTop('', false);
   const u = S.me && S.me.user || {};
@@ -1989,7 +2034,15 @@ ADMIN.settings = async (box) => {
   if (!box.isConnected) return;
   const s = d.settings;
   const yn = (id, label, val, hint) => `<label class="chkrow"><input type="checkbox" class="chk" id="${id}" ${val === 'TRUE' ? 'checked' : ''}><span><b>${label}</b>${hint ? `<span class="hint" style="display:block">${hint}</span>` : ''}</span></label>`;
+  const mOn = s.MAINTENANCE === 'TRUE', mt = (S.realMe || S.me || {}).maintenance;
   box.innerHTML = `${phead(tr('ตั้งค่า', 'Settings'), tr('เฉพาะผู้ดูแลระบบ · มีผลทันทีหลังบันทึก', 'Admins only · takes effect when saved'))}
+  <div class="card" id="mcard">${cardHead('wrench', tr('ปิดระบบพักปรับปรุง', 'Close for maintenance'), mOn ? pill('b-warn', tr('ปิดปรับปรุงอยู่', 'Closed')) : pill('b-ok', tr('เปิดใช้งานอยู่', 'Open')))}
+    <p class="hint" style="margin:0 0 10px">${mOn ? tr('ผู้ใช้ทุกคนยกเว้นผู้ดูแลระบบเห็นหน้าปิดปรับปรุง ทำรายการไม่ได้ และระบบหยุดส่ง LINE เตือนคืน', 'Everyone except admins sees the closed page, cannot do anything, and LINE return reminders are paused.') + (mt && mt.note ? ' · ' + esc(mt.note) : '') : tr('กดปิดเมื่อจะแก้ระบบหรือข้อมูล ผู้ใช้ทุกคนยกเว้นผู้ดูแลระบบจะเห็นหน้าปิดปรับปรุงพร้อมข้อความด้านล่าง ผู้ดูแลระบบยังเข้าใช้ได้เพื่อตรวจก่อนเปิด', 'Close it while you fix the system or the data. Everyone except admins sees the closed page with the message below; admins can still get in to check before reopening.')}</p>
+    <label class="l">${tr('ข้อความบนหน้าปิดปรับปรุง (ไม่ใส่ก็ได้)', 'Message on the closed page (optional)')}</label>
+    <textarea class="t" id="mmsg" maxlength="300" placeholder="${esc(tr('เช่น ปิดปรับปรุงถึง 13:00 น. ระหว่างนี้ใช้ใบเบิกกระดาษ', 'e.g. Closed until 13:00. Use paper forms meanwhile.'))}">${esc(s.MAINTENANCE_MSG || '')}</textarea>
+    <div class="btns" style="margin-top:10px">${mOn ? `<button class="btn" id="mopen">${ic('check')}${tr('เปิดระบบให้ใช้งาน', 'Reopen the system')}</button><button class="btn sec" id="msave">${tr('บันทึกข้อความ', 'Save message')}</button>` : `<button class="btn danger" id="mclose">${ic('wrench')}${tr('ปิดระบบ (พักปรับปรุง)', 'Close for maintenance')}</button>`}</div>
+    <p class="hint" style="margin:8px 0 0">${tr('ถ้าแอปเข้าไม่ได้เลย เปิด/ปิดได้ที่แท็บ Settings ในชีต แถว MAINTENANCE (TRUE = ปิด, FALSE = เปิด)', 'If the app itself will not open, switch it in the sheet: Settings tab, row MAINTENANCE (TRUE = closed, FALSE = open).')}</p>
+  </div>
   <div class="split"><div>
   <div class="card">${cardHead('ticket', tr('การเบิก–คืนรายวัน', 'Daily borrowing'))}
     <div class="cols"><div><label class="l">${tr('เวลาคืนตั้งต้น', 'Default return time')}</label><input class="t" type="time" id="s1" value="${esc(s.RETURN_TIME)}"></div>
@@ -2017,6 +2070,14 @@ ADMIN.settings = async (box) => {
     ${alertBox('info', tr('Channel secret และ access token เก็บใน Script Properties เท่านั้น ไม่แสดงในหน้านี้และไม่เก็บในชีต', 'The LINE channel secret and token live only in Script Properties, never on this page or in the sheet.'))}
     ${alertBox('info', tr('ลงทะเบียนผ่านหน้าแอปเท่านั้น ไม่ใช้ Google Form · รูปแจ้งชำรุดเก็บใน Drive ของบัญชีที่ deploy เปิดดูได้ผ่านแอปเท่านั้น', 'Sign-up happens in the app only (no Google Form). Damage photos are kept in the deploying account\'s Drive and open only through the app.'))}</div>
   </div></div>`;
+  const mm = () => $('#mmsg').value.trim();
+  if ($('#mclose')) $('#mclose').onclick = () => setMaint(true, mm());
+  if ($('#mopen')) $('#mopen').onclick = () => setMaint(false, mm());
+  if ($('#msave')) $('#msave').onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { const r = await api('maintenance', { on: true, msg: mm() }); const me = S.realMe || S.me; if (me) me.maintenance = r; if (S.usersData && S.usersData.settings) S.usersData.settings.MAINTENANCE_MSG = r.msg; toast(tr('บันทึกข้อความแล้ว', 'Message saved')); } catch (x) {}
+    b.disabled = false;
+  };
   bar(`<button class="btn" id="ssave">${tr('บันทึกการตั้งค่า', 'Save settings')}</button>`);
   $('#ssave').onclick = async (e) => {
     const values = { RETURN_TIME: $('#s1').value, REMIND_BEFORE_MIN: $('#s2').value, OVERDUE_DAILY_HOUR: $('#s3').value, CAL_WARN_DAYS: $('#s4').value, CAL_BLOCK: $('#s5').checked ? 'TRUE' : 'FALSE', NOTIFY_ADMINS_OVERDUE: $('#s6').checked ? 'TRUE' : 'FALSE', HOME_PROJECT: $('#s7').value, HO_CAL_BLOCK: $('#s8').checked ? 'TRUE' : 'FALSE', NOTIFY_CAL_WEEKLY: $('#s9').checked ? 'TRUE' : 'FALSE', CAL_WEEKLY_HOUR: $('#s10').value };

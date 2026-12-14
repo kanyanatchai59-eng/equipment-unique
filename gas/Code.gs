@@ -18,7 +18,7 @@
  *
  * One-time setup in the editor: run setup() then installTriggers().
  */
-var VERSION = '1.3.0';
+var VERSION = '1.3.1';
 var SHEET_ID = '1IHMkxezi10zE0iHq_TTs_w1dA-v5N5d4K_hnjEGKy3Y';
 var LIFF_ID = '2012756966-P652TGXb';
 var LOGIN_CHANNEL_ID = '2012756966';
@@ -50,7 +50,8 @@ var DEFAULTS = {
   RETURN_TIME: '17:30', CAL_WARN_DAYS: '30', CAL_BLOCK: 'FALSE', REMIND_BEFORE_MIN: '60',
   OVERDUE_DAILY_HOUR: '8', NOTIFY_ADMINS_OVERDUE: 'TRUE',
   HOME_PROJECT: 'BPNP', HO_CAL_BLOCK: 'TRUE',
-  NOTIFY_CAL_WEEKLY: 'TRUE', CAL_WEEKLY_HOUR: '8'
+  NOTIFY_CAL_WEEKLY: 'TRUE', CAL_WEEKLY_HOUR: '8',
+  MAINTENANCE: 'FALSE', MAINTENANCE_MSG: ''
 };
 
 var CODE_RE = /^UN-SV-(GN|DR|DL|OF)-(\d{3})-([A-Z]{2})-(\d{3})(-DUP\d)?$/;
@@ -101,7 +102,7 @@ var READ_ACTIONS = { overview: 1, assetList: 1, adminAssets: 1, assetDetail: 1, 
   projectsList: 1, calList: 1 };
 var STAFF_ACTIONS = { checkOut: 1, receive: 1, approveUser: 1, resolveIssue: 1, ticketDue: 1 };
 var STORE_ACTIONS = { assetSave: 1, move: 1, projectSave: 1, projectStatus: 1, calRuleSave: 1 };
-var ADMIN_ACTIONS = { setRole: 1, userSave: 1, employeeSave: 1, settingsSave: 1 };
+var ADMIN_ACTIONS = { setRole: 1, userSave: 1, employeeSave: 1, settingsSave: 1, maintenance: 1 };
 
 /* who really pressed the button when an admin acts in another user's view (for the Events log) */
 var _actBy = '';
@@ -112,6 +113,10 @@ function route_(req) {
   var a = req.action;
   _actBy = '';
   _memo = {};
+  // closed for maintenance: only an active ADMIN gets through (to check the fix before reopening)
+  if (setting_('MAINTENANCE') === 'TRUE' && !(user && user.status === 'ACTIVE' && user.role === 'ADMIN')) {
+    fail_(setting_('MAINTENANCE_MSG') || 'ระบบปิดปรับปรุงชั่วคราว กรุณาลองใหม่ภายหลัง', 'MAINTENANCE');
+  }
   // admin acting as another user: every rule below applies to that user, the log names the admin
   if (req.asUser && a !== 'setLang') {
     if (!user || user.status !== 'ACTIVE' || user.role !== 'ADMIN') fail_('เฉพาะผู้ดูแลระบบกดแทนผู้อื่นได้', 'FORBIDDEN');
@@ -135,6 +140,7 @@ function route_(req) {
     case 'register': return register_(who, user, req);
     case 'requestReview': return requestReview_(who, user, req);
     case 'setLang': return setLang_(who, user, req);
+    case 'maintenance': return maintenance_(user, req);
     case 'lookup': return lookup_(user, req);
     case 'borrow': return borrow_(user, req);
     case 'ticket': return ticketView_(user, req.ticketId);
@@ -388,6 +394,8 @@ function me_(who, user) {
   out.user = pubUser_(user, employee_(user.empId));
   out.user.project = userProject_(user);
   out.caps = { read: canRead_(user), staff: isStaff_(user), store: canStore_(user), admin: user.role === 'ADMIN' };
+  var mt = maintenanceInfo_();
+  if (mt.on) out.maintenance = mt;
   if (user.status === 'ACTIVE') {
     touch_(user);
     var mine = rows_('Tickets').filter(function (t) { return t.lineUserId === user.lineUserId && (t.status === 'OPEN' || t.status === 'PARTIAL'); });
@@ -1674,6 +1682,32 @@ function notifyStaffIssues_(t, issues, by) {
   });
 }
 
+/* maintenance: close the app to everyone but ADMINs, with a message on the closed page.
+   Stored in Settings (MAINTENANCE, MAINTENANCE_MSG) so it can also be switched in the sheet if the app itself breaks. */
+function maintenanceInfo_() {
+  var r = rows_('Settings').filter(function (x) { return x.key === 'MAINTENANCE'; })[0];
+  return { on: setting_('MAINTENANCE') === 'TRUE', msg: setting_('MAINTENANCE_MSG') || '', note: r ? r.note || '' : '' };
+}
+
+function setSetting_(k, value, note) {
+  var r = rows_('Settings').filter(function (x) { return x.key === k; })[0];
+  var f = { value: value };
+  if (note !== undefined) f.note = note;
+  if (r) update_('Settings', r, f); else append_('Settings', [{ key: k, value: value, note: note || '' }]);
+}
+
+function maintenance_(admin, req) {
+  var on = req.on === true || req.on === 'TRUE';
+  var msg = String(req.msg == null ? '' : req.msg).replace(/\s+/g, ' ').trim().slice(0, 300);
+  return withLock_(function () {
+    var was = setting_('MAINTENANCE') === 'TRUE', stamp = now_().replace('T', ' ').slice(0, 16);
+    setSetting_('MAINTENANCE_MSG', msg);
+    setSetting_('MAINTENANCE', on ? 'TRUE' : 'FALSE', on ? (was ? undefined : 'ปิดโดย ' + admin.name + ' ' + stamp) : 'เปิดล่าสุดโดย ' + admin.name + ' ' + stamp);
+    event_(admin.name, on ? 'MAINTENANCE_ON' : 'MAINTENANCE_OFF', '', msg ? { msg: msg } : null);
+    return maintenanceInfo_();
+  });
+}
+
 /* ---------------- scheduled reminders ---------------- */
 
 function cronHourly() {
@@ -1681,6 +1715,8 @@ function cronHourly() {
   if (!lock.tryLock(30000)) return;
   try {
     fresh_();
+    // closed for maintenance: no LINE reminders (people could not open the app to act on them); the next run after reopening catches up
+    if (setting_('MAINTENANCE') === 'TRUE') { console.log('maintenance: reminders paused'); return; }
     var now = Date.now(), before = +setting_('REMIND_BEFORE_MIN') * 60000;
     var users = {};
     rows_('Users').forEach(function (u) { users[u.lineUserId] = u; });
